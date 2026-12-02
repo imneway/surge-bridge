@@ -84,6 +84,7 @@ class BoxService(private val service: Service, private val platformInterface: Pl
     init {
         idleModeScope.launch {
             for (idle in idleModeUpdates) {
+                failover?.setDeviceIdle(idle)
                 if (idle) {
                     commandServer.pause()
                 } else {
@@ -137,9 +138,19 @@ class BoxService(private val service: Service, private val platformInterface: Pl
     private var failover: FailoverController? = null
     private fun startFailover(profile: io.nekohasekai.sfa.database.Profile) {
         failover?.close()
-        val options = io.nekohasekai.sfa.surge.ProfileStore.report(File(profile.typed.path)).getJSONObject("androidOverrides")
+        val file = File(profile.typed.path)
+        val options = io.nekohasekai.sfa.surge.ProfileStore.report(file).getJSONObject("androidOverrides")
         val groups = options.optJSONArray("failoverGroups")
-        failover = FailoverController(if (groups == null) emptyList() else (0 until groups.length()).map { groups.getString(it) }).also { it.start() }
+        val smartGroups = io.nekohasekai.sfa.surge.ProfileStore.smartGroups(file)
+        failover = FailoverController(
+            enabledGroups = if (groups == null) emptyList() else (0 until groups.length()).map { groups.getString(it) },
+            smartGroups = smartGroups,
+        ).also {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                it.setDeviceIdle(Application.powerManager.isDeviceIdleMode)
+            }
+            it.start()
+        }
     }
 
     private suspend fun startService() {

@@ -129,6 +129,41 @@ fun main(args: Array<String>) {
     File(".local-tools/test-protocols.json").writeText(positional.json)
     expect(converter().convert("[Proxy]\nA=snell,192.0.2.1,443,version=6,psk=k\n[Rule]\nFINAL,REJECT-DROP").json.contains("\"method\": \"drop\""), "FINAL REJECT-DROP")
 
+    // Smart group with policy-priority, nested in a DIRECT-capable select group.
+    val smartSource = """
+        [General]
+        proxy-test-url = http://cp.cloudflare.com/generate_204
+        [Proxy]
+        Node 03 • 60% used = snell, 192.0.2.3, 443, psk=k, version=6
+        Node 01 • 0% used = snell, 192.0.2.1, 443, psk=k, version=6
+        Node 02 • 100% used = snell, 192.0.2.2, 443, psk=k, version=6
+        Node 04 • offline = snell, 192.0.2.4, 443, psk=k, version=6
+        [Proxy Group]
+        Proxy = select, ⚡️ Auto, Node 01 • 0% used, Node 03 • 60% used, Node 04 • offline, DIRECT
+        ⚡️ Auto = smart, Node 03 • 60% used, Node 01 • 0% used, Node 02 • 100% used, policy-priority="100% used:5;90% used:2;80% used:1.5;70% used:1.25;[56]0% used:1.1", icon-url=https://example.invalid/icon.png, category=auto
+        [Rule]
+        GEOIP,CN,DIRECT
+        FINAL,Proxy,dns-failed
+    """.trimIndent()
+    val smartResult = converter().convert(smartSource)
+    val smartOutbounds = outboundsOf(smartResult)
+    val smartSelector = smartOutbounds.first { it.getString("tag") == "⚡️ Auto" }
+    val smartProbe = smartOutbounds.first { it.getString("tag") == "${SurgeConverter.SMART_PROBE_GROUP}-⚡️ Auto" }
+    val smartProxyMirror = smartOutbounds.first { it.getString("tag") == "${SurgeConverter.RESOLVER_GROUP}-Proxy" }
+    expect(smartSelector.getString("type") == "selector" && smartSelector.getString("default") == "Node 01 • 0% used", "smart group selects lowest priority factor member by default")
+    expect(smartProbe.getString("type") == "urltest" && smartProbe.getString("url") == "http://cp.cloudflare.com/generate_204", "hidden smart probe inherits proxy-test-url")
+    expect(smartProxyMirror.getJSONArray("outbounds").getString(0) == "⚡️ Auto", "DIRECT-capable parent mirror retains nested smart group directly")
+    expect(smartResult.smartGroups.size == 1 && smartResult.smartGroups[0].weights == mapOf("Node 03 • 60% used" to 1.1, "Node 01 • 0% used" to 1.0, "Node 02 • 100% used" to 5.0), "smart group computes exact policy-priority weights")
+    expect(smartResult.warnings.any { "policy-priority" in it } && smartResult.warnings.any { "Group option icon-url" in it }, "smart behavior and ignored cosmetic options disclosed")
+    expect(AndroidRuntimeFeatures.eligibleGroups(JSONObject(smartResult.json)).isEmpty(), "smart groups and nested-group selectors are excluded from failure-only failover")
+    expect(runCatching { AndroidRoutingOverrides.apply(smartResult, JSONObject("""{"policy":"${SurgeConverter.SMART_PROBE_GROUP}-⚡️ Auto"}""")) }.isFailure, "internal smart probe cannot be used as override policy")
+    val smartWithDirect = converter().convert("[Proxy]\nA=snell,192.0.2.1,443,psk=k,version=6\nB=snell,192.0.2.2,443,psk=k,version=6\n[Proxy Group]\nAuto=smart,A,B,DIRECT\n[Rule]\nFINAL,Auto")
+    expect(smartWithDirect.smartGroups.single().members == listOf("A", "B") && smartWithDirect.warnings.any { "DIRECT is ignored in smart group" in it }, "DIRECT ignored in smart group, matching Surge")
+    val longIntervalUrlTest = converter().convert("[Proxy]\nA=snell,192.0.2.1,443,psk=k,version=6\n[Proxy Group]\nU=url-test,A,interval=3600\n[Rule]\nFINAL,U")
+    expect(outboundsOf(longIntervalUrlTest).first { it.getString("tag") == "U" }.getString("idle_timeout") == "3600s", "url-test interval above 1800s raises idle_timeout")
+    val smartRuntime = AndroidRuntimeFeatures.apply(smartResult, JSONObject())
+    File(".local-tools/test-smart.json").writeText(smartRuntime.json)
+
     fun rejects(source: String, name: String) {
         val error = runCatching { converter().convert(source) }.exceptionOrNull()
         expect(error is SurgeException, name)
@@ -145,6 +180,11 @@ fun main(args: Array<String>) {
     rejects(example.replace("psk=\"test-key,with#punctuation\"", "psk=\"unterminated"), "malformed quote fails")
     rejects(base.replace("udp-relay=true", "obfs=tls") + "FINAL,P", "connectivity-relevant unknown proxy parameters still fail")
     rejects(base.replace("hidden=1", "policy-path=https://x.invalid/p") + "FINAL,P", "membership-changing group options still fail")
+    rejects(base.replace("hidden=1", "policy-priority=\"A:1.1\"") + "FINAL,P", "policy-priority rejected on select group")
+    rejects("[Proxy]\nA=snell,192.0.2.1,443,version=6,psk=k\n[Proxy Group]\nS=smart,A,policy-priority=\"A:0\"\n[Rule]\nFINAL,S", "non-positive policy-priority factor rejected")
+    rejects("[Proxy]\nA=snell,192.0.2.1,443,version=6,psk=k\n[Proxy Group]\nS=smart,A,policy-priority=\"[unclosed:1.5\"\n[Rule]\nFINAL,S", "invalid policy-priority regex rejected")
+    rejects("[Proxy]\nA=snell,192.0.2.1,443,version=6,psk=k\n[Proxy Group]\nS=smart,DIRECT\n[Rule]\nFINAL,S", "smart group with only DIRECT rejected")
+    rejects("[Proxy]\nA=snell,192.0.2.1,443,version=6,psk=k\n[Proxy Group]\nS=smart,S\n[Rule]\nFINAL,S", "smart group cycle rejected")
     rejects(base.replace("udp-relay=true", "server-cert-fingerprint-sha256=AA") + "FINAL,P", "certificate pinning cannot be silently dropped")
     val failing = SurgeConverter { _, _ -> error("secret-url") }
     expect(runCatching { failing.convert(example) }.exceptionOrNull()?.message?.contains("secret-url") == false, "download failures redacted")

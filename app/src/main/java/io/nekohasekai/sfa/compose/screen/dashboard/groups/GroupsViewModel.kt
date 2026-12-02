@@ -42,6 +42,9 @@ class GroupsViewModel(private val sharedCommandClient: CommandClient? = null) :
     val serviceStatus = _serviceStatus.asStateFlow()
     private var lastServiceStatus: Status = Status.Stopped
 
+    @Volatile
+    private var smartGroupTags: Set<String> = emptySet()
+
     init {
         if (sharedCommandClient != null) {
             commandClient = sharedCommandClient
@@ -168,8 +171,8 @@ class GroupsViewModel(private val sharedCommandClient: CommandClient? = null) :
     fun selectGroupItem(groupTag: String, itemTag: String) {
         // Check if this is actually a different selection
         val currentGroup = uiState.value.groups.find { it.tag == groupTag }
-        if (currentGroup?.selected == itemTag) {
-            // Same item selected, no need to do anything
+        if (currentGroup == null || !currentGroup.selectable || currentGroup.selected == itemTag) {
+            // Unselectable (e.g. smart/urltest) or same item selected, no need to do anything
             return
         }
 
@@ -237,7 +240,12 @@ class GroupsViewModel(private val sharedCommandClient: CommandClient? = null) :
         updateState { copy(testingGroups = testingGroups + groupTag) }
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                CommandTarget.standaloneClient().urlTest(groupTag)
+                val target = if (groupTag in smartGroupTags) {
+                    "${io.nekohasekai.sfa.surge.SurgeConverter.SMART_PROBE_GROUP}-$groupTag"
+                } else {
+                    groupTag
+                }
+                CommandTarget.standaloneClient().urlTest(target)
             } catch (e: Exception) {
                 sendError(e)
             } finally {
@@ -270,9 +278,22 @@ class GroupsViewModel(private val sharedCommandClient: CommandClient? = null) :
         viewModelScope.launch(Dispatchers.Default) {
             val currentGroups = uiState.value.groups
             val currentByTag = currentGroups.associateBy { it.tag }
-            // Hidden resolver mirrors are an implementation detail of Surge profiles.
-            val mergedGroups = newGroups.filter { !it.tag.startsWith(io.nekohasekai.sfa.surge.SurgeConverter.RESOLVER_GROUP) }.map { goGroup ->
-                val converted = Group(goGroup)
+            val smartPrefix = "${io.nekohasekai.sfa.surge.SurgeConverter.SMART_PROBE_GROUP}-"
+            val detectedSmartTags = newGroups.mapNotNull { goGroup ->
+                if (goGroup.tag.startsWith(smartPrefix)) goGroup.tag.removePrefix(smartPrefix) else null
+            }.toSet()
+            smartGroupTags = detectedSmartTags
+            // Hidden resolver mirrors and smart probe groups are implementation details of Surge profiles.
+            val mergedGroups = newGroups.filter { !io.nekohasekai.sfa.surge.SurgeConverter.isInternalGroup(it.tag) }.map { goGroup ->
+                val raw = Group(goGroup)
+                val isSmart = raw.tag in detectedSmartTags
+                val converted = raw.copy(
+                    displayType = if (isSmart) "Smart" else raw.displayType,
+                    selectable = if (isSmart) false else raw.selectable,
+                    items = raw.items.map { item ->
+                        if (item.tag in detectedSmartTags) item.copy(displayType = "Smart") else item
+                    },
+                )
                 val existing = currentByTag[converted.tag]
                 if (existing == converted) existing else converted
             }

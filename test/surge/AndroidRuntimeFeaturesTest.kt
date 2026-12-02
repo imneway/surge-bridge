@@ -85,6 +85,34 @@ fun main() {
     engine.evaluate("A", listOf("A", "B", "DIRECT"), setOf("DIRECT"), 1)
     expect(engine.evaluate("A", listOf("A", "B", "DIRECT"), setOf("DIRECT"), 2).next == null, "DIRECT is never an automatic fallback")
     expect(engine.evaluate("DIRECT", listOf("A", "B", "DIRECT"), setOf("A", "B"), 3).reason == "paused_manual_direct", "manual DIRECT remains selected")
+
+    // Smart group decision engine and policy-priority weighting.
+    val smartRules = SmartGroupDecision.parsePolicyPriority("100% used:5;90% used:2;80% used:1.5;70% used:1.25;[56]0% used:1.1", 1)
+    val smartMembers = listOf("LAX 01 • 0% used", "LAX 03 • 60% used", "LAX 02 • 100% used")
+    val smartWeights = SmartGroupDecision.memberWeights(smartMembers, smartRules)
+    val smartConfig = SmartGroupConfig("⚡️ Auto", "surge-smart-probe-⚡️ Auto", smartMembers, smartWeights, toleranceMs = 50, intervalSeconds = 60)
+    expect(SmartGroupConfig.fromJson(smartConfig.toJson()) == smartConfig, "SmartGroupConfig JSON round-trip")
+    expect(SmartGroupDecision.evaluate(smartConfig, "LAX 01 • 0% used", mapOf("LAX 01 • 0% used" to 180, "LAX 03 • 60% used" to 175)).let { it.next == null && it.reason == "best" }, "0% used beats slightly faster 60% used after 1.1x multiplier")
+    expect(SmartGroupDecision.evaluate(smartConfig, "LAX 01 • 0% used", mapOf("LAX 01 • 0% used" to 200, "LAX 03 • 60% used" to 150)).let { it.next == null && it.reason == "within_tolerance" }, "hysteresis avoids flapping within 50ms tolerance")
+    expect(SmartGroupDecision.evaluate(smartConfig, "LAX 01 • 0% used", mapOf("LAX 01 • 0% used" to 260, "LAX 03 • 60% used" to 150)).let { it.next == "LAX 03 • 60% used" && it.reason == "switched_better_score" }, "switches when weighted improvement exceeds tolerance")
+    expect(SmartGroupDecision.evaluate(smartConfig, "LAX 02 • 100% used", mapOf("LAX 02 • 100% used" to 150, "LAX 03 • 60% used" to 190)).let { it.next == "LAX 03 • 60% used" && it.reason == "switched_better_score" }, "100% used (5x) loses heavily to 60% used (1.1x)")
+    expect(SmartGroupDecision.evaluate(smartConfig, "LAX 01 • 0% used", mapOf("LAX 03 • 60% used" to 190)).let { it.next == "LAX 03 • 60% used" && it.reason == "switched_unavailable" }, "switches immediately when current node fails probe")
+    expect(SmartGroupDecision.evaluate(smartConfig, "LAX 01 • 0% used", emptyMap()).let { it.next == null && it.reason == "all_unavailable" }, "keeps current when all nodes fail")
+    // Colon inside regex pattern parses using the last colon.
+    val colonRule = SmartGroupDecision.parsePolicyPriority("(?:HK|SG):0.8;JP:1.2;", 1)
+    expect(SmartGroupDecision.memberWeights(listOf("HK-1", "JP-1", "US-1"), colonRule) == mapOf("HK-1" to 0.8, "JP-1" to 1.2, "US-1" to 1.0), "regex containing colon and trailing semicolon parse cleanly")
+
+    // Refreshing a profile whose selector gained a nested smart group prunes stale failoverGroups cleanly.
+    val upgradedWithSmart = SurgeConverter { _, _ -> "" }.convert(
+        "[Proxy]\nA=snell,192.0.2.1,443,version=6,psk=test-only\nB=snell,192.0.2.2,443,version=6,psk=test-only\n" +
+            "[Proxy Group]\nProxy=select,Auto,A,B,DIRECT\nAuto=smart,A,B,policy-priority=\"B:1.2\"\n[Rule]\nFINAL,Proxy",
+    )
+    val (prunedWithPackages, pruneNotices1) = AndroidRoutingOverrides.pruneIneligibleFailover(upgradedWithSmart, options)
+    expect(!prunedWithPackages.has("failoverGroups") && prunedWithPackages.getJSONArray("packages").getString(0) == "com.openai.chatgpt" && pruneNotices1.size == 1, "pruneIneligibleFailover drops stale failover group while keeping package/DNS overrides")
+    expect(runCatching { AndroidRoutingOverrides.apply(upgradedWithSmart, prunedWithPackages) }.isSuccess, "pruned overrides apply cleanly")
+    val (prunedEmpty, pruneNotices2) = AndroidRoutingOverrides.pruneIneligibleFailover(upgradedWithSmart, JSONObject("""{"policy":"Proxy","failoverGroups":["Proxy"]}"""))
+    expect(prunedEmpty.length() == 0 && pruneNotices2.size == 1, "pruneIneligibleFailover clears override object when failoverGroups was the only setting")
+
     File(".local-tools/runtime-features-test.json").writeText(one.json)
     println("PASS: $count mode/failure-only assertions")
 }

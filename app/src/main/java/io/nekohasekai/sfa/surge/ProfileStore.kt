@@ -36,9 +36,19 @@ object ProfileStore {
         val (converted, pending) = convert(source)
         synchronized(lock) {
             val previous = if (file.exists()) file.readText() else ""
-            val effectiveOverrides = overrides ?: snapshots(file).optJSONObject(SurgeConverter.digest(previous))?.optJSONObject("androidOverrides") ?: JSONObject()
+            val storedOverrides = snapshots(file).optJSONObject(SurgeConverter.digest(previous))?.optJSONObject("androidOverrides") ?: JSONObject()
+            val (effectiveOverrides, prunedWarnings) = if (overrides != null) {
+                overrides to emptyList()
+            } else {
+                AndroidRoutingOverrides.pruneIneligibleFailover(converted, storedOverrides)
+            }
+            val effectiveConverted = if (prunedWarnings.isEmpty()) {
+                converted
+            } else {
+                converted.copy(warnings = converted.warnings + prunedWarnings)
+            }
             val result = AndroidRuntimeFeatures.scopeToProfile(
-                AndroidRuntimeFeatures.apply(AndroidRoutingOverrides.apply(converted, effectiveOverrides), effectiveOverrides),
+                AndroidRuntimeFeatures.apply(AndroidRoutingOverrides.apply(effectiveConverted, effectiveOverrides), effectiveOverrides),
                 file.name,
             )
             check(result)
@@ -64,6 +74,7 @@ object ProfileStore {
         "format" to result.sourceFormat,
         "warnings" to result.warnings,
         "androidOverrides" to overrides,
+        "smartGroups" to SmartGroupDecision.toJsonArray(result.smartGroups),
         "generation" to GENERATION,
     )
 
@@ -95,6 +106,17 @@ object ProfileStore {
                 "generation" to (snapshot?.optInt("generation", 1) ?: 0),
                 "rejectedEdit" to rejectedFile(file).exists(),
             )
+        }
+    }
+
+    fun smartGroups(file: File): List<SmartGroupConfig> {
+        synchronized(lock) {
+            val runtime = runCatching { file.readText() }.getOrNull() ?: return emptyList()
+            val snapshot = snapshots(file).optJSONObject(SurgeConverter.digest(runtime)) ?: return emptyList()
+            val array = snapshot.optJSONArray("smartGroups") ?: return emptyList()
+            return (0 until array.length()).mapNotNull { i ->
+                runCatching { SmartGroupConfig.fromJson(array.getJSONObject(i)) }.getOrNull()
+            }
         }
     }
 
@@ -165,7 +187,11 @@ object ProfileStore {
         if (result.json == runtime && regenerated == null) return
         if (regenerated == null && result.json != runtime) Libbox.checkConfig(result.json)
         val upgraded = JSONObject(snapshot.toString())
-        if (regenerated != null) upgraded.put("generation", GENERATION).put("warnings", JSONArray(result.warnings))
+        if (regenerated != null) {
+            upgraded.put("generation", GENERATION)
+                .put("warnings", JSONArray(result.warnings))
+                .put("smartGroups", SmartGroupDecision.toJsonArray(result.smartGroups))
+        }
         val retained = JSONObject().put(oldDigest, snapshot).put(SurgeConverter.digest(result.json), upgraded)
         atomicWrite(snapshotFile(file), retained.toString())
         if (result.json != runtime) atomicWrite(file, result.json)

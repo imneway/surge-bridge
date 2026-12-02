@@ -640,7 +640,7 @@ class DashboardViewModel :
 
     override fun updateGroups(newGroups: MutableList<OutboundGroup>) {
         viewModelScope.launch(Dispatchers.Main) {
-            val visible = newGroups.filter { !it.tag.startsWith(io.nekohasekai.sfa.surge.SurgeConverter.RESOLVER_GROUP) }
+            val visible = newGroups.filter { !io.nekohasekai.sfa.surge.SurgeConverter.isInternalGroup(it.tag) }
             val hasGroups = visible.isNotEmpty()
             updateState {
                 copy(hasGroups = hasGroups, groupsCount = visible.size)

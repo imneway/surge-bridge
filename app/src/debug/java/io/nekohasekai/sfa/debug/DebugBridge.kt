@@ -277,6 +277,7 @@ object DebugBridge : ServiceConnection.Callback, CommandClient.Handler {
                 )
                 "/v1/mode" -> ok(JSONObject().put("current", currentMode).put("available", JSONArray(availableModes)))
                 "/v1/failover" -> ok(io.nekohasekai.sfa.bg.FailoverController.report())
+                "/v1/smart" -> ok(io.nekohasekai.sfa.bg.FailoverController.smartReport())
                 "/v1/boot" -> ok(JSONObject().put("restoreOnBoot", Settings.restoreOnBoot).put("lastRunning", Settings.startedByUser))
                 "/v1/core-logs" -> ok(JSONObject().put("entries", synchronized(this) { JSONArray(coreLogs.toList()) }))
                 "/v1/groups" -> ok(JSONObject().put("groups", synchronized(this) { JSONArray(groups.toString()) }))

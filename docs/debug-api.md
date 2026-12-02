@@ -74,6 +74,7 @@ It uses Android CA roots with certificate verification enabled and fresh HTTP co
 | GET /v1/mode | — | Current mode and supported mode list; empty while stopped |
 | POST /v1/mode | `{mode: "Rule" | "Global" | "Direct"}` | Requires Started; changes native mode and closes existing routed connections |
 | GET /v1/failover | — | Active profile's group health/switch reason, selected member and observation time when available |
+| GET /v1/smart | — | Active profile's `smart` group status: selected member, reason, raw delays, priority weights, weighted scores and observation time |
 | GET /v1/boot | — | restoreOnBoot and lastRunning flags |
 | POST /v1/boot | `{restoreOnBoot: boolean}` | Saves the app boot-recovery preference; does not change system always-on VPN |
 | POST /v1/profiles/schedule | `{id, autoUpdate, intervalMinutes}` | Updates only this remote profile and reschedules background work; range 15–10080 minutes |

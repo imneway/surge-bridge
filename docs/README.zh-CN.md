@@ -204,3 +204,10 @@ surge.5/6 的 `http_client.detour = DIRECT` 会在没有 GEOIP 缓存、首次�
 需要 Play 全部使用代理时，在当前配置的「Android 分流覆盖」中选择代理策略（例如 `Proxy`），应用包名填写 `com.android.vending`。已有的 `xn--ngstr-lra8j.com` 域名后缀覆盖可以保留。无需填写 DNS 覆盖，保持 Rule 模式并保存；若旧下载仍在退避等待，可取消后重试。确保策略组实际选中可用代理节点。
 
 这是按配置保存的 Android 本机设置，不改动 Surge 原文，其他应用继续按原规则分流。2026-10-31 真机验证了 Gmail 完整下载安装，过程保持 Rule 模式；成功阶段采样的 32 条 Play 出站日志均为 Snell。具体规则归因和测试范围见 [validation.md](validation.md#follow-up-exact-rule-attribution-and-completed-rule-mode-download)。
+
+## 1.14.4-surge.11：支持 Surge `smart` 智能策略组与 `policy-priority`
+
+- 支持 `[Proxy Group]` 中的 `smart` 策略组和 `policy-priority="正则:系数;..."` 权重语法，同时支持组级或 `[General]` 中的 `proxy-test-url`、`interval`、`tolerance`，以及 `icon-url`、`category` 等纯展示参数（忽略并提示）。
+- 运行时映射：为每个 `smart` 组生成隐藏的 `urltest` 探测伴生组（`surge-smart-probe-<组名>`，使用配置指定的测试 URL，在启动、网络切换和手动测速时自动探测）和受控 `selector` 组（初始默认选中权重系数最小的高优先级节点，默认不中断已建立连接）。VPN 服务按 `延迟 × 权重系数` 计算得分：当前节点不可用时立即切换，均可用时仅当最优备选领先超过 `tolerance`（默认 50ms）才切换以防抖；Direct 模式和设备 Doze 休眠时暂停周期探测。与 Surge 原生 `smart` 的差异（基于周期 URL 测速而非实时连接丢包/首包遥测）会在配置兼容性提示中说明。
+- 界面与兼容保护：分组页面隐藏内部 `surge-smart-probe-*`，将 `smart` 组展示为 `Smart`（只读显示当前自动选中节点与各节点延迟，点击测速按钮触发带 `proxy-test-url` 的重测与重选）；旧配置若先前对 `Proxy` 开启了「仅故障切换」，当远端订阅升级加入嵌套 `smart` 组后刷新时会自动清理不再适用的故障切换项并保留其他 Android 覆盖设置，避免刷新失败。
+- 调试版新增 `GET /v1/smart`，用于查看当前 `smart` 组的选中节点、延迟、权重、加权得分和切换原因。

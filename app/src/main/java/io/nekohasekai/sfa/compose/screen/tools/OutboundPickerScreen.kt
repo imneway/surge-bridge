@@ -76,7 +76,9 @@ class OutboundPickerViewModel :
     }
 
     override fun updateOutbounds(outbounds: List<io.nekohasekai.libbox.OutboundGroupItem>) {
-        _outbounds.value = outbounds.map { GroupItem(it) }
+        _outbounds.value = outbounds
+            .filter { !io.nekohasekai.sfa.surge.SurgeConverter.isInternalGroup(it.tag) }
+            .map { GroupItem(it) }
     }
 
     override fun onCleared() {

@@ -17,7 +17,7 @@ object AndroidRoutingOverrides {
         require(policy.isNotEmpty()) { "Overrides require a policy" }
         val outbounds = config.getJSONArray("outbounds")
         require((0 until outbounds.length()).any { outbounds.getJSONObject(it).getString("tag") == policy }) { "Unknown override policy" }
-        require(policy != "DIRECT" && !policy.startsWith(SurgeConverter.RESOLVER_GROUP)) { "Overrides require a proxy policy" }
+        require(policy != "DIRECT" && !SurgeConverter.isInternalGroup(policy)) { "Overrides require a proxy policy" }
         fun values(key: String): List<String> {
             if (!overrides.has(key)) return emptyList()
             val array = overrides.getJSONArray(key)
@@ -92,5 +92,38 @@ object AndroidRoutingOverrides {
             )
         }
         return result.copy(json = config.toString(2), warnings = warnings)
+    }
+
+    /**
+     * Drops stored failure-only failover entries that are no longer eligible after a profile refresh
+     * (for example, when a `select` group gains a nested `smart` or `url-test` group).
+     */
+    fun pruneIneligibleFailover(result: SurgeConverter.Result, overrides: JSONObject): Pair<JSONObject, List<String>> {
+        if (result.sourceFormat != "surge" || overrides.length() == 0 || !overrides.has("failoverGroups")) {
+            return overrides to emptyList()
+        }
+        val failoverGroups = overrides.optJSONArray("failoverGroups") ?: return overrides to emptyList()
+        val eligible = AndroidRuntimeFeatures.eligibleGroups(JSONObject(result.json)).toSet()
+        val kept = mutableListOf<String>()
+        val dropped = mutableListOf<String>()
+        for (i in 0 until failoverGroups.length()) {
+            val tag = failoverGroups.getString(i)
+            if (tag in eligible) kept.add(tag) else dropped.add(tag)
+        }
+        if (dropped.isEmpty()) return overrides to emptyList()
+        val updated = JSONObject(overrides.toString())
+        if (kept.isNotEmpty()) {
+            updated.put("failoverGroups", JSONArray(kept))
+        } else {
+            updated.remove("failoverGroups")
+            if (!updated.has("packages") && !updated.has("domains") && !updated.has("dns")) {
+                return JSONObject() to listOf(
+                    "Android failure-only failover was disabled for groups that are no longer eligible: ${dropped.joinToString()}.",
+                )
+            }
+        }
+        return updated to listOf(
+            "Android failure-only failover was disabled for groups that are no longer eligible: ${dropped.joinToString()}.",
+        )
     }
 }

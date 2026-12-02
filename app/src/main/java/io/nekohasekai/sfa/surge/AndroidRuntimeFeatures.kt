@@ -14,7 +14,9 @@ object AndroidRuntimeFeatures {
         val servers = dns.getJSONArray("servers")
         if ((0 until servers.length()).any { servers.getJSONObject(it).optString("tag") == GLOBAL_DNS }) return upgraded
         val outbounds = config.getJSONArray("outbounds")
-        val proxies = (0 until outbounds.length()).map { outbounds.getJSONObject(it) }.filter { it.getString("type") != "direct" }
+        val proxies = (0 until outbounds.length())
+            .map { outbounds.getJSONObject(it) }
+            .filter { it.getString("type") != "direct" && !SurgeConverter.isInternalGroup(it.getString("tag")) }
         if (proxies.isEmpty()) return upgraded
         val route = config.getJSONObject("route")
         val policy = overrides.optString("policy").ifEmpty {
@@ -89,10 +91,14 @@ object AndroidRuntimeFeatures {
         val nodes = (0 until array.length()).map { array.getJSONObject(it) }.associateBy { it.getString("tag") }
         val leafTypes = setOf("snell", "shadowsocks", "trojan", "http", "socks", "anytls")
         return nodes.values.filter { group ->
-            group.optString("type") == "selector" && !group.getString("tag").startsWith(SurgeConverter.RESOLVER_GROUP) && group.getJSONArray("outbounds").let { members ->
-                (0 until members.length()).count { nodes[members.getString(it)]?.optString("type") in leafTypes } >= 2 &&
-                    (0 until members.length()).all { nodes[members.getString(it)]?.optString("type") in leafTypes + "direct" }
-            }
+            val tag = group.getString("tag")
+            group.optString("type") == "selector" &&
+                !SurgeConverter.isInternalGroup(tag) &&
+                "${SurgeConverter.SMART_PROBE_GROUP}-$tag" !in nodes &&
+                group.getJSONArray("outbounds").let { members ->
+                    (0 until members.length()).count { nodes[members.getString(it)]?.optString("type") in leafTypes } >= 2 &&
+                        (0 until members.length()).all { nodes[members.getString(it)]?.optString("type") in leafTypes + "direct" }
+                }
         }.map { it.getString("tag") }
     }
 }

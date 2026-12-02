@@ -10,7 +10,12 @@ internal fun obj(vararg values: Pair<String, Any?>): JSONObject = JSONObject().a
 }
 
 class SurgeConverter(private val fetchRules: (String, Int) -> String) {
-    data class Result(val json: String, val warnings: List<String>, val sourceFormat: String)
+    data class Result(
+        val json: String,
+        val warnings: List<String>,
+        val sourceFormat: String,
+        val smartGroups: List<SmartGroupConfig> = emptyList(),
+    )
 
     companion object {
         /** Tag prefix of the HTTPS resolvers dialed through each proxy policy ("surge-proxy-dns-N"). */
@@ -18,7 +23,11 @@ class SurgeConverter(private val fetchRules: (String, Int) -> String) {
 
         /** Hidden selector mirroring a DIRECT-capable group without DIRECT; the proxy-side resolver dials through it. */
         const val RESOLVER_GROUP = "surge-resolver"
+
+        /** Hidden urltest companion probing members of a Surge `smart` group with its configured test URL. */
+        const val SMART_PROBE_GROUP = "surge-smart-probe"
         const val LOCAL_DNS = "surge-dns-0"
+        fun isInternalGroup(tag: String): Boolean = tag.startsWith(RESOLVER_GROUP) || tag.startsWith(SMART_PROBE_GROUP)
         fun isSurge(source: String): Boolean = source.removePrefix("\uFEFF").lineSequence()
             .map(SurgeSyntax::clean).firstOrNull { it.isNotEmpty() }?.let { it.length > 2 && it.startsWith('[') && it.endsWith(']') && it[1].isLetter() } == true
         fun digest(source: String): String = MessageDigest.getInstance("SHA-256")
@@ -58,6 +67,7 @@ private class Conversion(private val fetchRules: (String, Int) -> String) {
     /** Proxy policy -> tag of its HTTPS resolver, allocated on first use. */
     private val proxyDnsTags = linkedMapOf<String, String>()
     private val resolverGroups = linkedMapOf<String, String>()
+    private val smartGroups = mutableListOf<SmartGroupConfig>()
 
     /** Set once a matcher-scoped proxy re-resolve exists; DIRECT fall-through then restores local answers. */
     private var proxyReResolved = false
@@ -145,7 +155,7 @@ private class Conversion(private val fetchRules: (String, Int) -> String) {
             "route" to route,
             "experimental" to obj("cache_file" to obj("enabled" to true, "store_fakeip" to true)),
         )
-        return SurgeConverter.Result(config.toString(2), warnings.toList(), "surge")
+        return SurgeConverter.Result(config.toString(2), warnings.toList(), "surge", smartGroups.toList())
     }
 
     private fun validateGeneral() {
@@ -276,30 +286,80 @@ private class Conversion(private val fetchRules: (String, Int) -> String) {
         addName(name, entry.line)
         val fields = SurgeSyntax.split(value, entry.line)
         val kind = fields.first().lowercase()
-        if (kind !in setOf("select", "url-test")) SurgeSyntax.fail(entry.line, "unsupported group type $kind")
+        if (kind !in setOf("select", "url-test", "smart")) SurgeSyntax.fail(entry.line, "unsupported group type $kind")
         val options = SurgeSyntax.options(fields.drop(1).filter { '=' in it }, entry.line)
-        val members = fields.drop(1).filter { '=' !in it }.map(SurgeSyntax::value)
-        if (members.isEmpty() || members.any(::isReject)) SurgeSyntax.fail(entry.line, "group requires usable outbound members")
+        val rawMembers = fields.drop(1).filter { '=' !in it }.map(SurgeSyntax::value)
+        if (rawMembers.isEmpty() || rawMembers.any(::isReject)) SurgeSyntax.fail(entry.line, "group requires usable outbound members")
         val testOptions = setOf("url", "interval", "tolerance")
+        val smartOptions = setOf("policy-priority")
         // Display/UX options have no routing effect; membership-changing options still fail.
-        val ignorable = setOf("hidden", "no-alert", "timeout", "evaluate-before-use", "persistent", "update-interval")
+        val ignorable = setOf("hidden", "no-alert", "timeout", "evaluate-before-use", "persistent", "update-interval", "icon-url", "category")
         options.keys.forEach {
             if (it in ignorable || (kind == "select" && it in testOptions)) {
                 warnings.add("Group option $it is not mapped on Android and is ignored.")
+            } else if (kind == "smart" && it in smartOptions) {
+                // Handled below for smart groups.
             } else if (it !in testOptions) {
                 SurgeSyntax.fail(entry.line, "unsupported group option $it")
             }
         }
+        val members = if (kind == "smart" && "DIRECT" in rawMembers) {
+            warnings.add("Built-in policy DIRECT is ignored in smart group $name, matching Surge.")
+            rawMembers.filter { it != "DIRECT" }.ifEmpty {
+                SurgeSyntax.fail(entry.line, "smart group requires at least one proxy member")
+            }
+        } else {
+            rawMembers
+        }
         references.addAll(members.map { entry.line to it })
         groupGraph[name] = members
         groupMembers[name] = members
-        val node = obj("type" to if (kind == "select") "selector" else "urltest", "tag" to name, "outbounds" to members)
-        if (kind == "url-test") {
-            node.put("url", options["url"] ?: general["proxy-test-url"] ?: "https://www.gstatic.com/generate_204")
-            node.put("interval", "${SurgeSyntax.positive(options["interval"] ?: "300", entry.line)}s")
-            options["tolerance"]?.let { node.put("tolerance", SurgeSyntax.positive(it, entry.line)) }
+        when (kind) {
+            "select" -> {
+                outbounds.add(obj("type" to "selector", "tag" to name, "outbounds" to members))
+            }
+            "url-test" -> {
+                val interval = SurgeSyntax.positive(options["interval"] ?: "300", entry.line)
+                val node = obj("type" to "urltest", "tag" to name, "outbounds" to members)
+                node.put("url", options["url"] ?: general["proxy-test-url"] ?: "https://www.gstatic.com/generate_204")
+                node.put("interval", "${interval}s")
+                if (interval > 1800) node.put("idle_timeout", "${interval}s")
+                options["tolerance"]?.let { node.put("tolerance", SurgeSyntax.positive(it, entry.line)) }
+                outbounds.add(node)
+            }
+            "smart" -> {
+                val priorityRules = options["policy-priority"]?.let { SmartGroupDecision.parsePolicyPriority(it, entry.line) }.orEmpty()
+                val weights = SmartGroupDecision.memberWeights(members, priorityRules)
+                val defaultMember = SmartGroupDecision.defaultMember(members, weights)
+                val testUrl = options["url"] ?: general["proxy-test-url"] ?: "https://www.gstatic.com/generate_204"
+                checkedURL(testUrl, entry.line)
+                val intervalSeconds = options["interval"]?.let { SurgeSyntax.positive(it, entry.line) }
+                    ?: SmartGroupDecision.DEFAULT_INTERVAL_SECONDS
+                val toleranceMs = options["tolerance"]?.let { SurgeSyntax.positive(it, entry.line) }
+                    ?: SmartGroupDecision.DEFAULT_TOLERANCE_MS
+                val probeTag = "${SurgeConverter.SMART_PROBE_GROUP}-$name"
+                outbounds.add(obj("type" to "selector", "tag" to name, "outbounds" to members, "default" to defaultMember))
+                val probeInterval = intervalSeconds.coerceIn(30, 1800)
+                outbounds.add(
+                    obj(
+                        "type" to "urltest",
+                        "tag" to probeTag,
+                        "outbounds" to members,
+                        "url" to testUrl,
+                        "interval" to "${probeInterval}s",
+                        "tolerance" to toleranceMs,
+                    ),
+                )
+                smartGroups.add(SmartGroupConfig(name, probeTag, members, weights, toleranceMs, intervalSeconds))
+                warnings.add(
+                    if (priorityRules.isNotEmpty()) {
+                        "Smart group $name uses periodic URL-test latency weighted by policy-priority (with automatic failover) instead of Surge's real-time connection and packet-loss telemetry."
+                    } else {
+                        "Smart group $name uses periodic URL-test latency (with automatic failover) instead of Surge's real-time connection and packet-loss telemetry."
+                    },
+                )
+            }
         }
-        outbounds.add(node)
     }
 
     private fun checkCycles() {

@@ -9,7 +9,7 @@
 | Snell v6 | 初始固定内核不支持 | 原生 snell version=6；default/unshaped/unsafe-raw；TCP/UDP/reuse；未填 mode 使用 default，不自动尝试降级 |
 | Snell v4 / v5 | v4 兼容 | v5 映射 v4 兼容并提示；不提供 v5 QUIC Proxy Mode；仅 HTTP obfs |
 | Shadowsocks、Trojan、HTTP(S)、SOCKS5、AnyTLS | 有对应出站 | 基础认证/TLS 参数；HTTP/SOCKS 支持 username=/password= 和位置参数两种写法。影响连通性的未知参数仍拒绝；纯客户端调节项（no-error-alert、block-quic、ip-version、tos、ecn、interface 等）忽略并提示。udp-relay 未显式为 true 时与 Surge 一致仅走 TCP |
-| select / url-test | select / url-test | selector / urltest；支持 URL/interval/tolerance；策略引用和环检查。hidden、no-alert、timeout、evaluate-before-use、persistent 忽略并提示；policy-path/include-all-proxies 等改变成员的选项仍拒绝 |
+| select / url-test / smart | select / url-test / smart | selector / urltest / 受控 selector + 隐藏 urltest 探测；支持 URL/interval/tolerance、`smart` 的 `policy-priority` 加权延迟选线与自动故障切换（忽略内置 DIRECT 成员）；策略引用和环检查。hidden、no-alert、timeout、evaluate-before-use、persistent、icon-url、category 忽略并提示；policy-path/include-all-proxies 等改变成员的选项仍拒绝。`smart` 使用周期性 URL 探测加权延迟与容差防抖，不复现 Surge 的实时连接丢包/首包统计 |
 | fallback/load-balance、远程策略组 | 有相近能力 | 尚不支持，主配置导入报错 |
 | DOMAIN/SUFFIX/KEYWORD/WILDCARD、DOMAIN-SET | 同类规则 | 保留顺序及目标策略；DOMAIN-WILDCARD 转为正则；DOMAIN-SET 下载后按前导点区分后缀/精确匹配并建立索引 |
 | IP-CIDR/IP-CIDR6、no-resolve | 同类规则 | 不带 no-resolve 时插入解析动作，按目标策略分级：DIRECT/REJECT 规则前用配置 DNS（含 Host），代理策略规则和代理 FINAL 前改用代理侧 HTTPS DNS 重新解析（见下文）。解析失败和 Surge 的 FINAL,dns-failed 语义存在差异 |
